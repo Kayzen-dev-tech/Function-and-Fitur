@@ -1,7 +1,7 @@
 /*
 @namebot My Istri
 @author Kayzen Izumi
-@describe Module Topup via Topupku.com
+@describe Module Topup via Topupku.com and don't delete wm
 */
 
 const crypto = require('crypto')
