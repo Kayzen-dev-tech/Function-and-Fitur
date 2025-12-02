@@ -1,239 +1,340 @@
 /*
 @namebot My Istri
 @author Kayzen Izumi
-@describe Module Topup via Topupku.com and don't delete wm
+@module Topup
+@describe Jangan hapus wm, hargai creator, trims
 */
 
 const crypto = require('crypto')
 const axios = require('axios')
+const config = require('../config')
 
-// Konfigurasi API sesuai dokumentasi
+// Konfigurasi API
 const API_CONFIG = {
-    baseUrl: 'https://topupku.com', // Base URL API
-    api_id: '93570af47922',         // Bisa ambil dari config.js
-    api_key: '9a33aed33331d7f0a8f351606cf2a73ab72f2a4d' // Bisa ambil dari config.js
+    baseUrl: 'https://topupku.com',
+    api_id: config.api_id,
+    api_key: config.api_key
 }
 
-// Fungsi membuat signature md5(api_id + api_key)
-function generateSignature() {
-    return crypto.createHash('md5')
-        .update(API_CONFIG.api_id + API_CONFIG.api_key)
-        .digest('hex')
+// Helper Signature MD5
+const createSignature = (data) => {
+    return crypto.createHash('md5').update(data).digest('hex')
 }
 
-// Helper untuk format rupiah
-const toRupiah = (number) => {
-    return 'Rp ' + parseInt(number).toLocaleString('id-ID')
-}
+const toRupiah = (number) => 'Rp ' + parseInt(number).toLocaleString('id-ID')
 
 async function topup(conn, from, sender, command, args, db) {
-    const signature = generateSignature()
     const dbData = await db.read()
     const user = dbData.users[sender]
+    const signature = createSignature(API_CONFIG.api_id + API_CONFIG.api_key)
 
     switch(command) {
+        // === 1. LIST KATEGORI GAME ===
         case 'kategori':
             try {
-                await conn.sendMessage(from, { text: '⏳ Sedang memuat kategori game...' })
-                
-                const response = await axios.post(`${API_CONFIG.baseUrl}/api/kategori`, {
+                await conn.sendMessage(from, { text: '⏳ Mengambil daftar game...' })
+                const res = await axios.post(`${API_CONFIG.baseUrl}/api/kategori`, {
                     api_id: API_CONFIG.api_id,
                     api_key: API_CONFIG.api_key,
                     signature: signature
                 })
 
-                // Cek respon API (Docs: Array of objects)
-                if (Array.isArray(response.data) && response.data.length > 0) {
-                    let text = '🎮 *DAFTAR KATEGORI GAME* 🎮\n\n'
-                    // Menampilkan 10 kategori pertama saja agar tidak spam
-                    response.data.slice(0, 15).forEach(item => {
-                        if(item.status) {
-                            text += `• ${item.data.nama} (${item.data.brand})\n`
-                            text += `  Kode: ${item.data.slug}\n`
+                // FIX: Cek apakah respon array atau object wrapper
+                let dataGame = res.data;
+                if (dataGame.data && Array.isArray(dataGame.data)) dataGame = dataGame.data;
+
+                if (Array.isArray(dataGame) && dataGame.length > 0) {
+                    let txt = `🎮 *DAFTAR GAME TOPUPKU* 🎮\n\n`
+                    dataGame.sort((a, b) => a.nama.localeCompare(b.nama)).forEach(i => {
+                        if (i.status) {
+                            txt += `• ${i.nama}\n  Kode: *${i.slug}* | Cek ID: ${i.validasi_status ? 'Ya' : 'Tidak'}\n`
                         }
                     })
-                    text += `\n_Menampilkan 15 kategori teratas._`
-                    await conn.sendMessage(from, { text: text })
+                    txt += `\nKetik *.store <kode>* untuk melihat layanan.`
+                    await conn.sendMessage(from, { text: txt })
                 } else {
-                    await conn.sendMessage(from, { text: '❌ Tidak ada kategori ditemukan.' })
+                    console.log('Debug Kategori:', res.data)
+                    await conn.sendMessage(from, { text: '❌ Data kategori kosong atau struktur API berubah.' })
                 }
-            } catch (error) {
-                console.error(error)
-                await conn.sendMessage(from, { text: '❌ Terjadi kesalahan saat mengambil data kategori.' })
+            } catch (e) {
+                console.error(e)
+                await conn.sendMessage(from, { text: '❌ Gagal mengambil data kategori.' })
             }
             break
 
+        // === 2. LIST LAYANAN (STORE) ===
         case 'store':
+        case 'layanan':
+            if (!args[0]) return conn.sendMessage(from, { text: `❌ Masukkan kode game!\nContoh: ${config.prefix}store mobile-legends` })
+            
             try {
-                // Menggunakan filter jika ada args, contoh: .store mobile legends
-                const filter = args.join(' ')
+                await conn.sendMessage(from, { text: `⏳ Mengambil data layanan ${args[0]}...` })
                 
-                await conn.sendMessage(from, { text: `⏳ Sedang memuat layanan${filter ? ' untuk: ' + filter : ''}...` })
-
-                const payload = {
+                const res = await axios.post(`${API_CONFIG.baseUrl}/api/service`, {
                     api_id: API_CONFIG.api_id,
                     api_key: API_CONFIG.api_key,
-                    signature: signature
+                    signature: signature,
+                    filter_value: args.join(" ") 
+                })
+
+                // === FIX UTAMA DI SINI ===
+                // Mencegah error "filter is not a function"
+                let rawData = res.data;
+                
+                // Jika API membungkus data dalam object { data: [...] }
+                if (!Array.isArray(rawData) && rawData.data && Array.isArray(rawData.data)) {
+                    rawData = rawData.data;
                 }
 
-                // Tambahkan filter jika user mengetik nama game
-                if (filter) {
-                    payload.filter_value = filter
+                // Jika masih bukan array (berarti error dari API)
+                if (!Array.isArray(rawData)) {
+                    console.log(`[DEBUG STORE] Response bukan array:`, rawData)
+                    return conn.sendMessage(from, { text: '❌ Layanan tidak ditemukan atau Kode Game salah.' })
                 }
 
-                const response = await axios.post(`${API_CONFIG.baseUrl}/api/service`, payload)
-
-                if (Array.isArray(response.data) && response.data.length > 0) {
-                    let text = '🏪 *DAFTAR LAYANAN* 🏪\n'
-                    text += `Saldo Anda: ${toRupiah(user.balance)}\n\n`
+                const services = rawData.filter(i => i.status === 'aktif')
+                
+                if (services.length > 0) {
+                    let txt = `🛍️ *LIST LAYANAN ${args[0].toUpperCase()}*\n`
+                    txt += `Saldo Kamu: ${toRupiah(user.balance)}\n\n`
                     
-                    // Filter manual jika API tidak memfilter dengan ketat atau untuk membatasi tampilan
-                    let services = response.data
-                    
-                    if (services.length === 0) {
-                        return await conn.sendMessage(from, { text: '❌ Layanan tidak ditemukan.' })
-                    }
-
-                    // Batasi tampilan maksimal 10 layanan agar tidak spam
-                    services.slice(0, 10).forEach(item => {
-                        if(item.status === 'aktif') {
-                            // Margin keuntungan bot (contoh: +500 rupiah)
-                            const hargaJual = parseInt(item.data.harga.basic) + 500 
-                            
-                            text += `🆔 ID: *${item.data.id}*\n`
-                            text += `🎮 Game: ${item.data.game}\n`
-                            text += `📦 Item: ${item.data.nama_layanan}\n`
-                            text += `💰 Harga: ${toRupiah(hargaJual)}\n`
-                            text += `────────────────\n`
-                        }
+                    services.forEach(i => {
+                        // Margin Profit Rp 500
+                        const price = parseInt(i.harga.basic) + 500 // Perhatikan struktur data i.harga (kadang i.data.harga tergantung API)
+                        // Note: Cek struktur object API, kadang i.harga, kadang i.data.harga
+                        // Kita gunakan safety check property
+                        const namaLayanan = i.nama_layanan || i.name
+                        const idLayanan = i.id || i.service_id
+                        
+                        txt += `🆔 ID: *${idLayanan}*\n📦 ${namaLayanan}\n💰 Harga: ${toRupiah(price)}\n────────────────\n`
                     })
-
-                    text += `\n🛒 Cara Order:\nKetik *${args[0] ? '.order' : 'order'} <id_layanan> <id_game> <server_game>*\n`
-                    text += `Contoh: .order 1 12345678 2004`
-                    
-                    await conn.sendMessage(from, { text: text })
+                    txt += `\nCara Order:\n${config.prefix}order <id_layanan> <id_game> <server_game>`
+                    await conn.sendMessage(from, { text: txt })
                 } else {
                     await conn.sendMessage(from, { text: '❌ Layanan tidak ditemukan atau sedang gangguan.' })
                 }
-            } catch (error) {
-                console.error(error)
-                await conn.sendMessage(from, { text: '❌ Gagal mengambil data layanan.' })
+            } catch (e) {
+                console.error(e)
+                await conn.sendMessage(from, { text: '❌ Gagal mengambil layanan (Cek Console).' })
             }
             break
 
-        case 'order':
-            if (args.length < 2) {
-                return await conn.sendMessage(from, { 
-                    text: `❌ Format Salah!\n\nPenggunaan:\n${command} <id_layanan> <target_id> <server_id>\n\nContoh:\n${command} 1 12345678 (Untuk FF/Game tanpa server)\n${command} 435 12345678 2201 (Untuk ML/Game pakai server)` 
-                })
-            }
-
-            const serviceId = args[0]
-            const targetId = args[1]
-            const serverId = args[2] || '' // Opsional
+        // === 3. CEK NICKNAME (VALIDASI ID) ===
+        case 'ceknick':
+        case 'checkid':
+            if (args.length < 2) return conn.sendMessage(from, { text: `❌ Format: ${config.prefix}ceknick <kode_game> <id_user> <zone_id>` })
+            
+            const gameCode = args[0]
+            const userId = args[1]
+            const zoneId = args[2] || ''
 
             try {
-                // 1. Cek Harga Dulu (Pre-check)
-                const checkPrice = await axios.post(`${API_CONFIG.baseUrl}/api/service`, {
+                await conn.sendMessage(from, { text: '⏳ Mengecek ID...' })
+                
+                let codeFix = gameCode;
+                if(gameCode === 'mobile-legends') codeFix = 'Mobile Legends';
+                if(gameCode === 'free-fire') codeFix = 'Free Fire';
+                if(gameCode === 'genshin-impact') codeFix = 'Genshin Impact';
+
+                const res = await axios.post(`${API_CONFIG.baseUrl}/api/game`, {
+                    api_id: API_CONFIG.api_id,
+                    api_key: API_CONFIG.api_key,
+                    signature: signature,
+                    user_id: userId,
+                    zone_id: zoneId,
+                    code: codeFix
+                })
+
+                if (res.data.status) {
+                    // Struktur data respon validasi biasanya res.data.data
+                    const d = res.data.data || res.data;
+                    await conn.sendMessage(from, { text: `✅ *ID DITEMUKAN*\n\nGame: ${d.game}\nNick: ${d.username}\nID: ${d.user_id} ${d.zone_id || ''}` })
+                } else {
+                    await conn.sendMessage(from, { text: `❌ ID Tidak Ditemukan / Salah Game Code.` })
+                }
+            } catch (e) {
+                console.error(e)
+                await conn.sendMessage(from, { text: '❌ Gagal validasi ID.' })
+            }
+            break
+
+        // === 4. ORDER PRODUK ===
+        case 'order':
+        case 'beli':
+            if (args.length < 2) return conn.sendMessage(from, { text: `❌ Format: ${config.prefix}order <id_layanan> <id_tujuan> <server_id>` })
+            
+            const serviceId = args[0]
+            const targetId = args[1]
+            const serverId = args[2] || ''
+            
+            try {
+                // Cek Layanan & Harga Dulu
+                const cekLayanan = await axios.post(`${API_CONFIG.baseUrl}/api/service`, {
                     api_id: API_CONFIG.api_id,
                     api_key: API_CONFIG.api_key,
                     signature: signature
                 })
 
-                // Cari layanan berdasarkan ID
-                const serviceData = checkPrice.data.find(item => item.data.id === serviceId)
+                // Fix parsing array untuk order juga
+                let rawData = cekLayanan.data;
+                if (rawData.data && Array.isArray(rawData.data)) rawData = rawData.data;
+                if (!Array.isArray(rawData)) return conn.sendMessage(from, {text: '❌ Gagal mengambil data layanan server.'});
 
-                if (!serviceData) {
-                    return await conn.sendMessage(from, { text: '❌ ID Layanan tidak ditemukan!' })
-                }
+                const item = rawData.find(x => x.id == serviceId || x.service_id == serviceId)
+                if (!item) return conn.sendMessage(from, { text: '❌ ID Layanan salah / tidak ditemukan.' })
+                if (item.status !== 'aktif') return conn.sendMessage(from, { text: '❌ Layanan sedang gangguan.' })
 
-                if (serviceData.status !== 'aktif') {
-                    return await conn.sendMessage(from, { text: '❌ Layanan sedang gangguan/tidak aktif.' })
-                }
+                const modal = parseInt(item.harga.basic)
+                const hargaJual = modal + 500 // Margin Profit
 
-                // Hitung harga (Harga Modal + Margin 500)
-                const hargaModal = parseInt(serviceData.data.harga.basic)
-                const hargaJual = hargaModal + 500
+                if (user.balance < hargaJual) return conn.sendMessage(from, { text: `❌ Saldo kurang! Harga: ${toRupiah(hargaJual)}\nSaldo: ${toRupiah(user.balance)}` })
 
-                // 2. Cek Saldo User
-                if (user.balance < hargaJual) {
-                    return await conn.sendMessage(from, { 
-                        text: `❌ Saldo tidak cukup!\n\n💰 Harga: ${toRupiah(hargaJual)}\n💳 Saldo Anda: ${toRupiah(user.balance)}\n\nSilahkan deposit atau main game untuk tambah saldo.` 
-                    })
-                }
+                await conn.sendMessage(from, { text: '⏳ Memproses pesanan...' })
 
-                await conn.sendMessage(from, { text: '⏳ Sedang memproses pesanan...' })
-
-                // 3. Eksekusi Order ke API
-                // Endpoint order tidak ada di snippet dokumentasi, tapi biasanya polanya sama
-                // Asumsi endpoint adalah /api/order berdasarkan logika bot
-                const orderPayload = {
+                // Eksekusi Order
+                const resOrder = await axios.post(`${API_CONFIG.baseUrl}/api/order`, {
                     api_id: API_CONFIG.api_id,
                     api_key: API_CONFIG.api_key,
-                    service: serviceId, // Parameter service sesuai id
-                    target: targetId,   // ID Player
-                    signature: signature
-                }
-                
-                // Jika ada server ID (seperti ML), gabungkan atau kirim sesuai spec API
-                // Biasanya format target id server adalah: IDZone atau IDServer
-                if (serverId) {
-                    orderPayload.target = `${targetId}${serverId}` 
-                    // Note: Sesuaikan format penggabungan ID dan Server sesuai spesifik dokumentasi order Topupku
-                    // Jika dokumentasi order butuh field terpisah, sesuaikan di sini.
-                }
+                    signature: signature,
+                    service_id: serviceId,
+                    target_id: targetId,
+                    target_server: serverId
+                })
 
-                const response = await axios.post(`${API_CONFIG.baseUrl}/api/order`, orderPayload)
-
-                // Cek respon sukses (Sesuaikan dengan response asli API saat order sukses)
-                if (response.data.status === true || response.data.status === 'success') {
-                    // 4. Potong Saldo User
+                if (resOrder.data.status) {
+                    // Potong Saldo User
                     user.balance -= hargaJual
                     await db.write()
 
-                    const resData = response.data.data
-                    let successText = `✅ *ORDER BERHASIL DIPROSES*\n\n`
-                    successText += `📦 Item: ${serviceData.data.nama_layanan}\n`
-                    successText += `🎯 Target: ${targetId} ${serverId ? '('+serverId+')' : ''}\n`
-                    successText += `💸 Harga: ${toRupiah(hargaJual)}\n`
-                    successText += `💳 Sisa Saldo: ${toRupiah(user.balance)}\n`
-                    successText += `🆔 Trx ID: ${resData.id || resData.trx_id}\n`
-                    successText += `📊 Status: ${resData.status}\n\n`
-                    successText += `_Pesanan akan masuk dalam beberapa detik._`
-
-                    await conn.sendMessage(from, { text: successText })
+                    const d = resOrder.data.data
+                    let sukses = `✅ *ORDER BERHASIL*\n\n`
+                    sukses += `📦 Item: ${d.nama_layanan || item.nama_layanan}\n`
+                    sukses += `🎯 Target: ${d.target_id} ${d.target_server || ''}\n`
+                    sukses += `🧾 Trx ID: ${d.order_id || d.id_order}\n` // Sesuaikan field
+                    sukses += `📊 Status: ${d.status}\n`
+                    sukses += `💰 Harga: ${toRupiah(hargaJual)}\n`
+                    sukses += `💳 Sisa Saldo: ${toRupiah(user.balance)}\n\n`
+                    sukses += `_Pesanan sedang diproses sistem._`
+                    
+                    await conn.sendMessage(from, { text: sukses })
                 } else {
-                    await conn.sendMessage(from, { text: `❌ Order Gagal: ${response.data.msg || 'Unknown Error'}` })
+                    await conn.sendMessage(from, { text: `❌ Gagal Order: ${resOrder.data.msg || 'Unknown Error'}` })
                 }
 
-            } catch (error) {
-                console.error(error)
+            } catch (e) {
+                console.error(e)
                 await conn.sendMessage(from, { text: '❌ Terjadi kesalahan sistem saat order.' })
             }
             break
-            
+
+        // === 5. CEK STATUS TRANSAKSI ===
         case 'status':
-            // Fitur cek status transaksi
-            if (!args[0]) return await conn.sendMessage(from, { text: '❌ Masukkan ID Transaksi/Trx ID.' })
+        case 'cekstatus':
+            if (!args[0]) return conn.sendMessage(from, { text: `❌ Masukkan Trx ID / Order ID.` })
             
             try {
-                const response = await axios.post(`${API_CONFIG.baseUrl}/api/status`, {
+                const res = await axios.post(`${API_CONFIG.baseUrl}/api/status`, {
                     api_id: API_CONFIG.api_id,
                     api_key: API_CONFIG.api_key,
-                    order_id: args[0], // Sesuaikan parameter dokumentasi status
-                    signature: signature
+                    signature: signature,
+                    order_id: args[0]
                 })
-                
-                if (response.data) {
-                    let statusText = `📊 *STATUS TRANSAKSI*\n\n`
-                    statusText += `🆔 Trx ID: ${args[0]}\n`
-                    statusText += `📦 Status: ${response.data.data.status || 'Pending'}\n`
-                    statusText += `📝 SN/Ket: ${response.data.data.sn || '-'}`
-                    
-                    await conn.sendMessage(from, { text: statusText })
+
+                if (res.data.status) {
+                    const d = res.data.data
+                    await conn.sendMessage(from, { text: `📊 *STATUS TRANSAKSI*\n\n🆔 Trx ID: ${d.order_id}\n✨ Status: ${d.status}\n📝 SN/Catatan: ${d.note || '-'}` })
+                } else {
+                    await conn.sendMessage(from, { text: '❌ Transaksi tidak ditemukan.' })
                 }
-            } catch (error) {
-                await conn.sendMessage(from, { text: '❌ Gagal mengecek status.' })
+            } catch (e) {
+                await conn.sendMessage(from, { text: '❌ Gagal cek status.' })
+            }
+            break
+
+        // === 6. DEPOSIT SALDO (NEW) ===
+        case 'deposit':
+        case 'isi':
+            if (!args[0]) return conn.sendMessage(from, { text: `❌ Masukkan nominal!\nContoh: ${config.prefix}deposit 10000` })
+            
+            const nominal = parseInt(args[0].replace(/[^0-9]/g, ''))
+            if (nominal < 1000) return conn.sendMessage(from, { text: '❌ Minimal deposit Rp 1.000' })
+
+            try {
+                await conn.sendMessage(from, { text: '⏳ Membuat tagihan QRIS...' })
+                
+                const reffId = `DEP-${Date.now()}` 
+                const signDepo = createSignature(API_CONFIG.api_id + API_CONFIG.api_key + reffId)
+
+                const res = await axios.post(`${API_CONFIG.baseUrl}/api/payment`, {
+                    api_id: API_CONFIG.api_id,
+                    api_key: API_CONFIG.api_key,
+                    signature: signDepo,
+                    reff_id: reffId,
+                    nominal: nominal,
+                    kode_bank: 'SP' 
+                })
+
+                if (res.data.success || res.data.status) {
+                    const d = res.data.data
+                    
+                    if(!user.deposit) user.deposit = []
+                    user.deposit.push({
+                        reff_id: reffId,
+                        amount: d.total_diterima, 
+                        pay_amount: d.total_bayar,
+                        status: 'Unpaid',
+                        date: new Date()
+                    })
+                    await db.write()
+
+                    let txt = `💳 *DEPOSIT SALDO*\n\n`
+                    txt += `💵 Nominal: ${toRupiah(d.total_diterima)}\n`
+                    txt += `💸 Total Bayar: ${toRupiah(d.total_bayar)} (Inc. Fee)\n`
+                    txt += `🆔 Reff ID: ${reffId}\n\n`
+                    txt += `Silakan scan/klik link QRIS di bawah ini untuk membayar.\n`
+                    txt += `🔗 Link: ${d.kode_pembayaran || d.qr_link}`
+
+                    await conn.sendMessage(from, { text: txt })
+                } else {
+                    await conn.sendMessage(from, { text: '❌ Gagal membuat pembayaran.' })
+                }
+
+            } catch (e) {
+                console.error(e)
+                await conn.sendMessage(from, { text: '❌ Gagal request deposit.' })
+            }
+            break
+            
+        // === 7. CEK STATUS DEPOSIT MANUAL ===
+        case 'cekdepo':
+            if (!args[0]) return conn.sendMessage(from, { text: `❌ Masukkan Reff ID deposit.` })
+            const checkReff = args[0]
+            const signCek = createSignature(API_CONFIG.api_id + API_CONFIG.api_key)
+
+            try {
+                const res = await axios.post(`${API_CONFIG.baseUrl}/api/status-payment`, {
+                    api_id: API_CONFIG.api_id,
+                    api_key: API_CONFIG.api_key,
+                    signature: signCek,
+                    reff_id: checkReff
+                })
+
+                if(res.data.status) {
+                    const d = res.data.data
+                    await conn.sendMessage(from, { text: `📊 *STATUS DEPOSIT*\n\nID: ${d.reff_id}\nStatus: ${d.status}\nBayar: ${d.total_bayar}` })
+                    
+                    if (d.status === 'Paid') {
+                         const depIdx = user.deposit.findIndex(x => x.reff_id === checkReff && x.status === 'Unpaid')
+                         if (depIdx !== -1) {
+                             user.balance += parseInt(d.total_diterima)
+                             user.deposit[depIdx].status = 'Paid'
+                             await db.write()
+                             await conn.sendMessage(from, { text: '✅ Saldo berhasil ditambahkan!' })
+                         }
+                    }
+                }
+            } catch (e) {
+                await conn.sendMessage(from, { text: '❌ Gagal cek deposit.' })
             }
             break
     }
